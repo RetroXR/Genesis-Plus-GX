@@ -234,6 +234,13 @@ int state_load(unsigned char *state)
     system_pause_set(pause);
   }
 
+  /* Pico ADPCM chip and FIFO, and its interrupt */
+  if ((system_hw == SYSTEM_PICO) && !memcmp(&state[bufferptr], "PCO!", 4))
+  {
+    bufferptr += 4;
+    bufferptr += pico_adpcm_context_load(&state[bufferptr]);
+  }
+
   return bufferptr;
 }
 
@@ -366,6 +373,15 @@ int state_save(unsigned char *state)
     memcpy(id,"PSE!",4);
     save_param(id, 4);
     save_param(&pause, sizeof(pause));
+  }
+
+  /* Pico ADPCM chip and FIFO, and its interrupt */
+  if (system_hw == SYSTEM_PICO)
+  {
+    char id[4];
+    memcpy(id,"PCO!",4);
+    save_param(id, 4);
+    bufferptr += pico_adpcm_context_save(&state[bufferptr]);
   }
 
   /* return total size */

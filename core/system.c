@@ -572,6 +572,12 @@ void system_frame_gen(int do_skip)
       ssp1601_run(SVP_cycles);
     }
 
+    /* run Pico ADPCM chip */
+    if (system_hw == SYSTEM_PICO)
+    {
+      pico_adpcm_line(mcycles_vdp);
+    }
+
     /* update VDP cycle count */
     mcycles_vdp += MCYCLES_PER_LINE;
   }
@@ -618,6 +624,12 @@ void system_frame_gen(int do_skip)
   if (svp)
   {
     ssp1601_run(SVP_cycles);
+  }
+
+  /* run Pico ADPCM chip */
+  if (system_hw == SYSTEM_PICO)
+  {
+    pico_adpcm_line(mcycles_vdp);
   }
 
   /* update VDP cycle count */
@@ -680,6 +692,12 @@ void system_frame_gen(int do_skip)
       ssp1601_run(SVP_cycles);
     }
 
+    /* run Pico ADPCM chip */
+    if (system_hw == SYSTEM_PICO)
+    {
+      pico_adpcm_line(mcycles_vdp);
+    }
+
     /* update VDP cycle count */
     mcycles_vdp += MCYCLES_PER_LINE;
   }
@@ -693,6 +711,10 @@ void system_frame_gen(int do_skip)
   }
 
   /* adjust timings for next frame */
+  if (system_hw == SYSTEM_PICO)
+  {
+    pico_adpcm_end_frame(mcycles_vdp);
+  }
   input_end_frame(mcycles_vdp);
   m68k.refresh_cycles -= mcycles_vdp;
   m68k.cycles -= mcycles_vdp;

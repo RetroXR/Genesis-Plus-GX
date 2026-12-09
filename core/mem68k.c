@@ -1590,15 +1590,13 @@ unsigned int pico_read_byte(unsigned int address)
       return (1 << pico_current) - 1;
     }
 
-    case 0x10:  /* ADPCM data registers (TODO) */
+    case 0x10:  /* ADPCM FIFO: free bytes */
     case 0x11:
+    case 0x12:  /* ADPCM control */
+    case 0x13:
     {
-      return 0xff;
-    }
-
-    case 0x12:  /* ADPCM control registers (TODO) */
-    {
-      return 0x80;
+      unsigned int data = pico_adpcm_read(address & 0x12);
+      return (address & 1) ? (data & 0xff) : (data >> 8);
     }
 
     default:
@@ -1611,4 +1609,217 @@ unsigned int pico_read_byte(unsigned int address)
 unsigned int pico_read_word(unsigned int address)
 {
   return (pico_read_byte(address | 1) | (pico_read_byte(address) << 8));
+}
+
+void pico_write_byte(unsigned int address, unsigned int data)
+{
+  /* the ADPCM registers are written a word at a time (a byte write lands as the word it is in) */
+  if ((address & 0xFC) == 0x10)
+  {
+    pico_adpcm_write(address & 0x12, (address & 1) ? (data & 0xff) : ((data & 0xff) << 8));
+    return;
+  }
+  m68k_unused_8_w(address, data);
+}
+
+void pico_write_word(unsigned int address, unsigned int data)
+{
+  if ((address & 0xFC) == 0x10)
+  {
+    pico_adpcm_write(address & 0x12, data & 0xffff);
+    return;
+  }
+  m68k_unused_16_w(address, data);
+}
+
+
+/*--------------------------------------------------------------------------*/
+/* PICO ADPCM (uPD7759 in slave mode, fed through a FIFO)                   */
+/*--------------------------------------------------------------------------*/
+
+/* RetroXR: no sound is decoded yet, but the FIFO drains at the chip's own pace and raises its level 3 interrupt
+   when it runs low, as Pico software waits for both: A Year at Pooh Corner fills the FIFO until fewer than three
+   bytes are free and stops its sound by waiting for its interrupt handler, so with a FIFO that never filled (0xff
+   free bytes read back) and no interrupt it never drew a frame. The stream's timing follows the uPD7759's slave
+   mode as MAME documents it: a header byte gives silence (n+1)*256 clocks, 256 nibbles or a counted run of nibbles
+   at n+1 clocks each, a zero byte ends the stream; the chip runs at 1.28 MHz / 4. */
+
+#define PICO_ADPCM_CLOCK      320000
+#define PICO_ADPCM_FIFO_SIZE  0x400
+#define PICO_ADPCM_IRQ_LOW    16
+
+enum { ADPCM_RESET, ADPCM_START, ADPCM_HEADER, ADPCM_COUNT };
+
+static struct
+{
+  uint8 fifo[PICO_ADPCM_FIFO_SIZE];
+  int bytes;          /* bytes in the FIFO */
+  uint16 ctrl;        /* control register, as last written */
+  int state;          /* stream state */
+  int silence;        /* silence blocks still to play */
+  int nibbles;        /* nibbles still to play */
+  int rate;           /* clocks per nibble */
+  int low;            /* the next nibble is the low one of the byte already taken */
+  int64_t pos;        /* where the stream is in the frame, in master clocks x PICO_ADPCM_CLOCK */
+} pico_adpcm;
+
+uint8 pico_irq;
+
+static void pico_adpcm_take(int n)
+{
+  pico_adpcm.bytes -= n;
+  memmove(pico_adpcm.fifo, pico_adpcm.fifo + n, pico_adpcm.bytes);
+}
+
+void pico_adpcm_reset(void)
+{
+  memset(&pico_adpcm, 0, sizeof(pico_adpcm));
+  pico_adpcm.state = ADPCM_START;
+  pico_irq = 0;
+}
+
+/* The frame is done: chip time played past its end carries into the next */
+void pico_adpcm_end_frame(unsigned int cycles)
+{
+  pico_adpcm.pos -= (int64_t)cycles * PICO_ADPCM_CLOCK;
+  if (pico_adpcm.pos < 0)
+    pico_adpcm.pos = 0;
+}
+
+int pico_adpcm_context_save(uint8 *state)
+{
+  int bufferptr = 0;
+  save_param(&pico_adpcm, sizeof(pico_adpcm));
+  save_param(&pico_irq, sizeof(pico_irq));
+  return bufferptr;
+}
+
+int pico_adpcm_context_load(uint8 *state)
+{
+  int bufferptr = 0;
+  load_param(&pico_adpcm, sizeof(pico_adpcm));
+  load_param(&pico_irq, sizeof(pico_irq));
+  return bufferptr;
+}
+
+unsigned int pico_adpcm_read(unsigned int reg)
+{
+  if (reg == 0x10)
+  {
+    return (pico_adpcm.bytes > 0x3f) ? 0 : (0x3f - pico_adpcm.bytes);
+  }
+
+  /* bit 15 reads the chip idle with nothing left to play, the rest is what was written */
+  return ((pico_adpcm.bytes || pico_adpcm.state > ADPCM_START) ? 0 : 0x8000) | (pico_adpcm.ctrl & 0x7fff);
+}
+
+void pico_adpcm_write(unsigned int reg, unsigned int data)
+{
+  if (reg == 0x10)
+  {
+    if (pico_adpcm.bytes <= PICO_ADPCM_FIFO_SIZE - 2)
+    {
+      pico_adpcm.fifo[pico_adpcm.bytes++] = data >> 8;
+      pico_adpcm.fifo[pico_adpcm.bytes++] = data & 0xff;
+    }
+    return;
+  }
+
+  pico_adpcm.ctrl = data;
+  if (!(data & 0x4000))
+  {
+    pico_irq = 0;
+  }
+
+  /* writing bit 15 resets the chip and empties the FIFO */
+  if (data & 0x8000)
+  {
+    pico_adpcm.bytes = 0;
+    pico_adpcm.state = ADPCM_START;
+    pico_adpcm.silence = pico_adpcm.nibbles = 0;
+  }
+}
+
+/* One scanline of chip time, from `start` (master clocks into the frame): play what the FIFO holds, then ask for
+   more if it ran low */
+void pico_adpcm_line(unsigned int start)
+{
+  int had = pico_adpcm.bytes;
+  int64_t tick = system_clock;
+  int64_t end = (int64_t)(start + MCYCLES_PER_LINE) * PICO_ADPCM_CLOCK;
+
+  /* time with nothing to play is not owed */
+  if (pico_adpcm.pos < (int64_t)start * PICO_ADPCM_CLOCK)
+    pico_adpcm.pos = (int64_t)start * PICO_ADPCM_CLOCK;
+
+  while (pico_adpcm.pos < end)
+  {
+    if (pico_adpcm.silence > 0)
+    {
+      pico_adpcm.silence--;
+      pico_adpcm.pos += 256 * tick;
+    }
+    else if (pico_adpcm.nibbles > 0)
+    {
+      if (!pico_adpcm.low)
+      {
+        if (!pico_adpcm.bytes)
+          break;
+        pico_adpcm_take(1);
+      }
+      pico_adpcm.low = !pico_adpcm.low;
+      pico_adpcm.nibbles--;
+      pico_adpcm.pos += pico_adpcm.rate * tick;
+    }
+    else if (!pico_adpcm.bytes)
+    {
+      break;
+    }
+    else if (pico_adpcm.state <= ADPCM_START)
+    {
+      /* zero bytes before a stream are dropped; the first other byte is its first header */
+      if (pico_adpcm.fifo[0])
+        pico_adpcm.state = ADPCM_HEADER;
+      else
+        pico_adpcm_take(1);
+    }
+    else if (pico_adpcm.state == ADPCM_COUNT)
+    {
+      pico_adpcm.nibbles = pico_adpcm.fifo[0] + 1;
+      pico_adpcm_take(1);
+      pico_adpcm.state = ADPCM_HEADER;
+    }
+    else
+    {
+      int header = pico_adpcm.fifo[0];
+      pico_adpcm_take(1);
+      pico_adpcm.low = 0;
+      if (header == 0)
+      {
+        /* the end of the stream (an odd byte left after it would start another) */
+        if (pico_adpcm.bytes == 1)
+          pico_adpcm_take(1);
+        pico_adpcm.state = ADPCM_START;
+      }
+      else switch (header >> 6)
+      {
+        case 0: pico_adpcm.silence = (header & 0x3f) + 1; break;
+        case 1: pico_adpcm.rate = (header & 0x3f) + 1; pico_adpcm.nibbles = 256; break;
+        case 2: pico_adpcm.rate = (header & 0x3f) + 1; pico_adpcm.state = ADPCM_COUNT; break;
+        default: break;
+      }
+    }
+  }
+
+  if (had && pico_adpcm.bytes < PICO_ADPCM_IRQ_LOW && (pico_adpcm.ctrl & 0x4000) && !pico_irq)
+  {
+    pico_irq = 3;
+    m68k_update_irq(3);
+  }
+}
+
+/* The CPU took the level 3 interrupt: it is the ADPCM's */
+void pico_irq_ack(void)
+{
+  pico_irq = 0;
 }

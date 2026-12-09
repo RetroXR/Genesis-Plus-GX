@@ -73,5 +73,16 @@ extern void vdp_write_word(unsigned int address, unsigned int data);
 /* PICO */
 extern unsigned int pico_read_byte(unsigned int address);
 extern unsigned int pico_read_word(unsigned int address);
+extern void pico_write_byte(unsigned int address, unsigned int data);
+extern void pico_write_word(unsigned int address, unsigned int data);
+extern unsigned int pico_adpcm_read(unsigned int reg);
+extern void pico_adpcm_write(unsigned int reg, unsigned int data);
+extern void pico_adpcm_reset(void);
+extern void pico_adpcm_line(unsigned int start);
+extern void pico_adpcm_end_frame(unsigned int cycles);
+extern int pico_adpcm_context_save(uint8 *state);
+extern int pico_adpcm_context_load(uint8 *state);
+extern void pico_irq_ack(void);
+extern uint8 pico_irq;
 
 #endif /* _MEM68K_H_ */

@@ -1530,6 +1530,14 @@ void vdp_test_w(unsigned int data)
 
 int vdp_68k_irq_ack(int int_level)
 {
+  /* the Pico's ADPCM interrupt, not the VDP's: VINT and HINT stay pending */
+  if (int_level == 3 && system_hw == SYSTEM_PICO)
+  {
+    pico_irq_ack();
+    m68k_set_irq((reg[1] & vint_pending) ? 6 : (reg[0] & hint_pending) ? 4 : 0);
+    return M68K_INT_ACK_AUTOVECTOR;
+  }
+
 #ifdef LOGVDP
   error("[%d(%d)][%d(%d)] INT Level %d ack (%x)\n", v_counter, (v_counter + (m68k.cycles - mcycles_vdp)/MCYCLES_PER_LINE)%lines_per_frame, m68k.cycles, m68k.cycles%MCYCLES_PER_LINE,int_level, m68k_get_reg(M68K_REG_PC));
 #endif

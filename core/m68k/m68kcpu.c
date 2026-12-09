@@ -3,6 +3,7 @@
 /* ======================================================================== */
 
 extern int vdp_68k_irq_ack(int int_level);
+extern unsigned char pico_irq;
 
 #define m68ki_cpu m68k
 #define MUL (7)
@@ -210,6 +211,10 @@ void m68k_update_irq(unsigned int mask)
 
 void m68k_set_irq(unsigned int int_level)
 {
+  /* the VDP sets its own levels (0, 4, 6): a Pico ADPCM interrupt still pending stays asserted under them */
+  if (int_level < pico_irq)
+    int_level = pico_irq;
+
   /* Set IRQ level */
   CPU_INT_LEVEL = int_level << 8;
   
