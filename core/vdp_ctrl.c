@@ -1538,6 +1538,12 @@ int vdp_68k_irq_ack(int int_level)
     return M68K_INT_ACK_AUTOVECTOR;
   }
 
+  /* a VDP interrupt: the Pico's ADPCM asserts its own again while its FIFO is low */
+  if (system_hw == SYSTEM_PICO)
+  {
+    pico_irq_vdp_ack();
+  }
+
 #ifdef LOGVDP
   error("[%d(%d)][%d(%d)] INT Level %d ack (%x)\n", v_counter, (v_counter + (m68k.cycles - mcycles_vdp)/MCYCLES_PER_LINE)%lines_per_frame, m68k.cycles, m68k.cycles%MCYCLES_PER_LINE,int_level, m68k_get_reg(M68K_REG_PC));
 #endif

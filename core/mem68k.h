@@ -83,6 +83,7 @@ extern void pico_adpcm_end_frame(unsigned int cycles);
 extern int pico_adpcm_context_save(uint8 *state);
 extern int pico_adpcm_context_load(uint8 *state);
 extern void pico_irq_ack(void);
+extern void pico_irq_vdp_ack(void);
 extern uint8 pico_irq;
 
 #endif /* _MEM68K_H_ */

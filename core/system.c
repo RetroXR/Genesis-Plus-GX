@@ -81,6 +81,17 @@ int audio_init(int samplerate, double framerate)
     return -1;
   }
 
+  /* Pico ADPCM: the cartridge audio stream */
+  if (system_hw == SYSTEM_PICO)
+  {
+    snd.blips[3] = blip_new(samplerate / 10);
+    if (!snd.blips[3])
+    {
+      audio_shutdown();
+      return -1;
+    }
+  }
+
   /* Mega CD sound hardware */
   if (system_hw == SYSTEM_MCD)
   {
@@ -153,8 +164,16 @@ void audio_set_rate(int samplerate, double framerate)
   /* Cartridge sound hardware enabled ? */
   if (snd.blips[3])
   {
-    /* initialize YX5200 audio */
-    yx5200_init(samplerate);
+    if (system_hw == SYSTEM_PICO)
+    {
+      /* Pico ADPCM: played at its own time in the master clock */
+      blip_set_rates(snd.blips[3], mclk, samplerate);
+    }
+    else
+    {
+      /* initialize YX5200 audio */
+      yx5200_init(samplerate);
+    }
   }
 
   /* Reinitialize internal rates */
@@ -230,8 +249,16 @@ int audio_update(int16 *buffer)
   /* Cartridge sound hardware enabled ? */
   if (snd.blips[3])
   {
-    /* read YX5200 audio samples */
-    yx5200_update(size);
+    if (system_hw == SYSTEM_PICO)
+    {
+      /* the Pico ADPCM's frame, played up to its end by the frame loop */
+      blip_end_frame(snd.blips[3], mcycles_vdp);
+    }
+    else
+    {
+      /* read YX5200 audio samples */
+      yx5200_update(size);
+    }
 
     /* add cartridge audio stream for audio mixing */
     mixed_blips++;

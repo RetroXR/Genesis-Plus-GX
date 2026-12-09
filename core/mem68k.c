@@ -1637,16 +1637,43 @@ void pico_write_word(unsigned int address, unsigned int data)
 /* PICO ADPCM (uPD7759 in slave mode, fed through a FIFO)                   */
 /*--------------------------------------------------------------------------*/
 
-/* RetroXR: no sound is decoded yet, but the FIFO drains at the chip's own pace and raises its level 3 interrupt
-   when it runs low, as Pico software waits for both: A Year at Pooh Corner fills the FIFO until fewer than three
+/* RetroXR: the FIFO drains at the chip's own pace, played as sound, and raises its level 3 interrupt when it runs
+   low, as Pico software waits for both: A Year at Pooh Corner fills the FIFO until fewer than three
    bytes are free and stops its sound by waiting for its interrupt handler, so with a FIFO that never filled (0xff
    free bytes read back) and no interrupt it never drew a frame. The stream's timing follows the uPD7759's slave
    mode as MAME documents it: a header byte gives silence (n+1)*256 clocks, 256 nibbles or a counted run of nibbles
-   at n+1 clocks each, a zero byte ends the stream; the chip runs at 1.28 MHz / 4. */
+   at n+1 clocks each, a zero byte ends the stream; the chip runs at 1.28 MHz / 4. Each nibble steps the sample by
+   the uPD7759's own tables (MAME's upd7759 driver, BSD-3-Clause), scaled by the Pico's gain (control bits 0-2), and
+   is played on the cartridge audio stream (snd.blips[3]) at its time in the frame; a starved stream holds its last
+   sample and a reset clears it. The Pico's low-pass filter (control bits 6-7) is not modelled. */
+
+static const int pico_adpcm_step[16][16] =
+{
+  { 0,  0,  1,  2,  3,   5,   7,  10,  0,   0,  -1,  -2,  -3,   -5,   -7,  -10 },
+  { 0,  1,  2,  3,  4,   6,   8,  13,  0,  -1,  -2,  -3,  -4,   -6,   -8,  -13 },
+  { 0,  1,  2,  4,  5,   7,  10,  15,  0,  -1,  -2,  -4,  -5,   -7,  -10,  -15 },
+  { 0,  1,  3,  4,  6,   9,  13,  19,  0,  -1,  -3,  -4,  -6,   -9,  -13,  -19 },
+  { 0,  2,  3,  5,  8,  11,  15,  23,  0,  -2,  -3,  -5,  -8,  -11,  -15,  -23 },
+  { 0,  2,  4,  7, 10,  14,  19,  29,  0,  -2,  -4,  -7, -10,  -14,  -19,  -29 },
+  { 0,  3,  5,  8, 12,  16,  22,  33,  0,  -3,  -5,  -8, -12,  -16,  -22,  -33 },
+  { 1,  4,  7, 10, 15,  20,  29,  43, -1,  -4,  -7, -10, -15,  -20,  -29,  -43 },
+  { 1,  4,  8, 13, 18,  25,  35,  53, -1,  -4,  -8, -13, -18,  -25,  -35,  -53 },
+  { 1,  6, 10, 16, 22,  31,  43,  64, -1,  -6, -10, -16, -22,  -31,  -43,  -64 },
+  { 2,  7, 12, 19, 27,  37,  51,  76, -2,  -7, -12, -19, -27,  -37,  -51,  -76 },
+  { 2,  9, 16, 24, 34,  46,  64,  96, -2,  -9, -16, -24, -34,  -46,  -64,  -96 },
+  { 3, 11, 19, 29, 41,  57,  79, 117, -3, -11, -19, -29, -41,  -57,  -79, -117 },
+  { 4, 13, 24, 36, 50,  69,  96, 143, -4, -13, -24, -36, -50,  -69,  -96, -143 },
+  { 4, 16, 29, 44, 62,  85, 118, 175, -4, -16, -29, -44, -62,  -85, -118, -175 },
+  { 6, 20, 36, 54, 76, 104, 144, 214, -6, -20, -36, -54, -76, -104, -144, -214 },
+};
+
+static const int pico_adpcm_state_step[16] = { -1, -1, 0, 0, 1, 2, 2, 3, -1, -1, 0, 0, 1, 2, 2, 3 };
 
 #define PICO_ADPCM_CLOCK      320000
 #define PICO_ADPCM_FIFO_SIZE  0x400
 #define PICO_ADPCM_IRQ_LOW    16
+/* the voice's level against FM and PSG, in percent */
+#define PICO_ADPCM_VOLUME     50
 
 enum { ADPCM_RESET, ADPCM_START, ADPCM_HEADER, ADPCM_COUNT };
 
@@ -1660,6 +1687,10 @@ static struct
   int nibbles;        /* nibbles still to play */
   int rate;           /* clocks per nibble */
   int low;            /* the next nibble is the low one of the byte already taken */
+  uint8 cache;        /* the byte whose nibbles are playing */
+  int sample;         /* decoder output */
+  int step;           /* decoder step state (0-15) */
+  int out;            /* the level last put on the audio stream */
   int64_t pos;        /* where the stream is in the frame, in master clocks x PICO_ADPCM_CLOCK */
 } pico_adpcm;
 
@@ -1679,8 +1710,25 @@ void pico_adpcm_reset(void)
 }
 
 /* The frame is done: chip time played past its end carries into the next */
+static void pico_adpcm_render(int64_t end);
+
+/* The level the chip puts out from `at` (master clocks x PICO_ADPCM_CLOCK into the frame) */
+static void pico_adpcm_output(int64_t at)
+{
+  int level = (8 - (pico_adpcm.ctrl & 7)) * 4 * pico_adpcm.sample;
+  if (level > 16383) level = 16383;
+  else if (level < -16384) level = -16384;
+  level = level * PICO_ADPCM_VOLUME / 100;
+  if (level != pico_adpcm.out && snd.blips[3])
+  {
+    blip_add_delta(snd.blips[3], (unsigned int)(at / PICO_ADPCM_CLOCK), level - pico_adpcm.out, level - pico_adpcm.out);
+    pico_adpcm.out = level;
+  }
+}
+
 void pico_adpcm_end_frame(unsigned int cycles)
 {
+  pico_adpcm_render((int64_t)cycles * PICO_ADPCM_CLOCK);
   pico_adpcm.pos -= (int64_t)cycles * PICO_ADPCM_CLOCK;
   if (pico_adpcm.pos < 0)
     pico_adpcm.pos = 0;
@@ -1731,44 +1779,59 @@ void pico_adpcm_write(unsigned int reg, unsigned int data)
     pico_irq = 0;
   }
 
-  /* writing bit 15 resets the chip and empties the FIFO */
+  /* writing bit 15 resets the chip and empties the FIFO, once it has played up to now */
   if (data & 0x8000)
   {
+    pico_adpcm_render((int64_t)m68k.cycles * PICO_ADPCM_CLOCK);
     pico_adpcm.bytes = 0;
     pico_adpcm.state = ADPCM_START;
     pico_adpcm.silence = pico_adpcm.nibbles = 0;
+    pico_adpcm.sample = pico_adpcm.step = 0;
+    pico_adpcm_output((int64_t)m68k.cycles * PICO_ADPCM_CLOCK);
   }
 }
 
-/* One scanline of chip time, from `start` (master clocks into the frame): play what the FIFO holds, then ask for
-   more if it ran low */
-void pico_adpcm_line(unsigned int start)
+/* The chip plays up to `end` (master clocks x PICO_ADPCM_CLOCK into the frame), then asks for more if what it took
+   left the FIFO low. It is brought up to time only where PicoDrive's is: every eighth line while it has anything to
+   do, at a reset, and at the frame's end. An interrupt raised on every line while the game is still filling the FIFO
+   with interrupts masked was taken at the wrong moment, and Pooh Corner's driver then fed the chip its stop bytes. */
+static void pico_adpcm_render(int64_t end)
 {
-  int had = pico_adpcm.bytes;
   int64_t tick = system_clock;
-  int64_t end = (int64_t)(start + MCYCLES_PER_LINE) * PICO_ADPCM_CLOCK;
-
-  /* time with nothing to play is not owed */
-  if (pico_adpcm.pos < (int64_t)start * PICO_ADPCM_CLOCK)
-    pico_adpcm.pos = (int64_t)start * PICO_ADPCM_CLOCK;
+  int took = 0;
 
   while (pico_adpcm.pos < end)
   {
     if (pico_adpcm.silence > 0)
     {
       pico_adpcm.silence--;
+      pico_adpcm.sample = 0;
+      pico_adpcm_output(pico_adpcm.pos);
       pico_adpcm.pos += 256 * tick;
     }
     else if (pico_adpcm.nibbles > 0)
     {
+      int nibble;
       if (!pico_adpcm.low)
       {
         if (!pico_adpcm.bytes)
           break;
+        pico_adpcm.cache = pico_adpcm.fifo[0];
         pico_adpcm_take(1);
+        took = 1;
+        nibble = pico_adpcm.cache >> 4;
+      }
+      else
+      {
+        nibble = pico_adpcm.cache & 0x0f;
       }
       pico_adpcm.low = !pico_adpcm.low;
       pico_adpcm.nibbles--;
+      pico_adpcm.sample += pico_adpcm_step[pico_adpcm.step][nibble];
+      pico_adpcm.step += pico_adpcm_state_step[nibble];
+      if (pico_adpcm.step < 0) pico_adpcm.step = 0;
+      else if (pico_adpcm.step > 15) pico_adpcm.step = 15;
+      pico_adpcm_output(pico_adpcm.pos);
       pico_adpcm.pos += pico_adpcm.rate * tick;
     }
     else if (!pico_adpcm.bytes)
@@ -1781,18 +1844,23 @@ void pico_adpcm_line(unsigned int start)
       if (pico_adpcm.fifo[0])
         pico_adpcm.state = ADPCM_HEADER;
       else
+      {
         pico_adpcm_take(1);
+        took = 1;
+      }
     }
     else if (pico_adpcm.state == ADPCM_COUNT)
     {
       pico_adpcm.nibbles = pico_adpcm.fifo[0] + 1;
       pico_adpcm_take(1);
+      took = 1;
       pico_adpcm.state = ADPCM_HEADER;
     }
     else
     {
       int header = pico_adpcm.fifo[0];
       pico_adpcm_take(1);
+      took = 1;
       pico_adpcm.low = 0;
       if (header == 0)
       {
@@ -1811,10 +1879,31 @@ void pico_adpcm_line(unsigned int start)
     }
   }
 
-  if (had && pico_adpcm.bytes < PICO_ADPCM_IRQ_LOW && (pico_adpcm.ctrl & 0x4000) && !pico_irq)
+  /* time the chip spent waiting for bytes is not owed */
+  if (pico_adpcm.pos < end)
+    pico_adpcm.pos = end;
+
+  if (took && pico_adpcm.bytes < PICO_ADPCM_IRQ_LOW && (pico_adpcm.ctrl & 0x4000) && !pico_irq)
   {
     pico_irq = 3;
     m68k_update_irq(3);
+  }
+}
+
+void pico_adpcm_line(unsigned int start)
+{
+  if ((v_counter & 7) == 7 && (pico_adpcm.bytes || pico_adpcm.state > ADPCM_START))
+  {
+    pico_adpcm_render((int64_t)(start + MCYCLES_PER_LINE) * PICO_ADPCM_CLOCK);
+  }
+}
+
+/* The CPU took a VDP interrupt: the ADPCM's is asserted again while its FIFO is low (PicoDrive's acknowledge) */
+void pico_irq_vdp_ack(void)
+{
+  if (pico_adpcm.bytes < PICO_ADPCM_IRQ_LOW && (pico_adpcm.ctrl & 0x4000))
+  {
+    pico_irq = 3;
   }
 }
 
