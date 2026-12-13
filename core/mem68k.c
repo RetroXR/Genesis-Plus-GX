@@ -1567,7 +1567,7 @@ unsigned int pico_read_byte(unsigned int address)
 
     case 0x05:  /* PEN X coordinate (MSB) */
     {
-      return (input.analog[0][0] >> 8);
+      return (input.analog[0][0] >> 8) & 0xFF;  /* RetroXR: bit 15 (the pen away) set, int16 sign-extends */
     }
 
     case 0x07:  /* PEN X coordinate (LSB) */
@@ -1577,7 +1577,7 @@ unsigned int pico_read_byte(unsigned int address)
 
     case 0x09:  /* PEN Y coordinate (MSB) */
     {
-      return (input.analog[0][1] >> 8);
+      return (input.analog[0][1] >> 8) & 0xFF;  /* RetroXR: bit 15 (the pen away) set, int16 sign-extends */
     }
 
     case 0x0B:  /* PEN Y coordinate (LSB) */

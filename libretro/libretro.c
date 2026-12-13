@@ -459,9 +459,10 @@ static void RAMCheatUpdate(void);
 
 /* RetroXR: where the Magic Pen is. The tablet reports one position: over the drawing pad (Y 0x1fc-0x2f7) or
  * over the open Storyware book (Y 0x2f8-0x3f3, the band below the pad, where PicoDrive puts its storyware pen),
- * X 0x03c-0x17c across either. Pointer 0 is the pad; pointer 1, while pressed, is the pen over the book (the
- * frontend's open spread, both pages, the spine in the middle), and wins. The pen's tip is the mouse's left
- * button either way. A frontend that never presses pointer 1 gets the stock behaviour. */
+ * X 0x03c-0x17c across either. Pointer 0 pressed is the pen over the pad, pointer 1 pressed the pen over the book
+ * (the frontend's open spread, both pages, the spine in the middle), which wins; with neither, the pen is AWAY and
+ * both coordinates read with bit 15 set, as PicoDrive reports a lifted pen. Games wait for that: Sonic's Gameworld
+ * takes no touch on a floor's page until the pen has been away. The pen's tip is the mouse's left button. */
 static void pico_pen_position(unsigned player, int i)
 {
    unsigned idx = input_state_cb(player, RETRO_DEVICE_POINTER, 1, RETRO_DEVICE_ID_POINTER_PRESSED) ? 1 : 0;
@@ -469,6 +470,11 @@ static void pico_pen_position(unsigned player, int i)
    int span = idx ? (0x3f3-0x2f8) : (0x2f7-0x1fc);
    input.analog[i][0] = 0x03c + ((input_state_cb(player, RETRO_DEVICE_POINTER, idx, RETRO_DEVICE_ID_POINTER_X) + 0x7fff) * (0x17c-0x03c)) / 0xfffe;
    input.analog[i][1] = base + ((input_state_cb(player, RETRO_DEVICE_POINTER, idx, RETRO_DEVICE_ID_POINTER_Y) + 0x7fff) * span) / 0xfffe;
+   if (!idx && !input_state_cb(player, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED))
+   {
+      input.analog[i][0] |= 0x8000;
+      input.analog[i][1] |= 0x8000;
+   }
 }
 
 static void osd_input_update_internal_bitmasks(void)
