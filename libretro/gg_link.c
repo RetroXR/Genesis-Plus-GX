@@ -156,7 +156,7 @@ static void wire_at(uint64_t now, uint64_t lands, uint8 type, uint8 data, uint8 
 
   /* Stamped a horizon out: the promise this machine published, and the one tick
    * the peer is guaranteed not to have run past. */
-  link_->send(handle_, lands, RETRO_LINK_BROADCAST, msg, sizeof(msg));
+  link_->send_msg(handle_, lands, RETRO_LINK_BROADCAST, msg, sizeof(msg));
 }
 
 static void wire(uint64_t now, uint8 type, uint8 data, uint8 mask)
@@ -250,7 +250,7 @@ static void pump(void)
   unsigned from;
   size_t len = sizeof(buf);
 
-  while (link_->recv(handle_, &tick, &from, buf, &len))
+  while (link_->recv_msg(handle_, &tick, &from, buf, &len))
   {
     if (len == GL_MSG_SIZE)
     {
@@ -454,6 +454,7 @@ static unsigned int read_hook(unsigned int offset, unsigned int value)
 void gg_link_init(retro_environment_t environ_cb)
 {
   memset(&link_copy_, 0, sizeof(link_copy_));
+  link_copy_.interface_version = RETRO_LINK_INTERFACE_VERSION;
   link_ = NULL;
   /* The API proposed upstream in libretro/RetroArch#19454, vendored into this
    * core's libretro.h as that pull request adds it. */
