@@ -1,0 +1,34 @@
+# Two Game Gears play Columns (USA, Europe) against each other over the
+# Gear-to-Gear cable. Binds `gpgx`, the core, and `columns`, the game.
+#
+# Console 0 chooses VERSUS on the title screen, which it can only do while it
+# sees the far end's pins, and its choice puts console 1 into the match
+# (WAIT); console 0 picks ORIGINAL and each confirms its own settings. In the
+# match console 1 keeps dropping its pieces fast and tops out first. The two
+# then trade bytes through the EXT port's UART, at 4800 bps, NMI on receive.
+#
+# Work RAM 1740 (C6CC) is a console's WIN count and 1741 (C6CD) its LOSE
+# count. Console 0 can only count a win when console 1's word that it lost
+# crosses the cable. The save is taken in the burst of bytes that ends the
+# round, with a byte in flight.
+console 0 core=gpgx rom=columns
+console 1 core=gpgx rom=columns
+input 0 0 columns_vs_c0.inp
+input 1 0 columns_vs_c1.inp
+0 cable 0:0 1:0
+340 checkpoint title
+520 checkpoint versus
+900 checkpoint match
+900 expect 0 system 1740 0
+900 expect 1 system 1741 0
+1018 save mid
+1018 checkpoint in_flight
+1150 checkpoint result
+1150 expect 0 system 1740 1
+1150 expect 0 system 1741 0
+1150 expect 1 system 1740 0
+1150 expect 1 system 1741 1
+1250 uncable 0:0
+1310 cable 0:0 1:0
+1400 reset 1
+1500 end
