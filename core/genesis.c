@@ -272,7 +272,14 @@ void gen_reset(int hard_reset)
   else
   {
     /* when RESET button is pressed, 68k could be anywhere in VDP frame (Bonkers, Eternal Champions, X-Men 2) */
-    m68k.cycles = (uint32)((MCYCLES_PER_LINE * lines_per_frame) * ((double)rand() / (double)RAND_MAX));
+    /* where is drawn from the machine's own state, not rand(), so that a state or a replay resets the same way */
+    {
+      uint32 seed = (m68k.cycles * 2654435761u) ^ (Z80.cycles * 40503u) ^ ((uint32)Z80.r << 16) ^ ((uint32)Z80.pc.w.l << 3);
+      seed ^= seed >> 15;
+      seed *= 2246822519u;
+      seed ^= seed >> 13;
+      m68k.cycles = (uint32)(((unsigned long long)(MCYCLES_PER_LINE * lines_per_frame) * (seed & 0xFFFF)) >> 16);
+    }
 
     /* reset YM2612 (on hard reset, this is done by sound_reset) */
     fm_reset(0);
