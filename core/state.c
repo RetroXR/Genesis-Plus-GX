@@ -38,6 +38,7 @@
 
 #include "shared.h"
 #include "gamepad.h"
+#include "gg_link.h"
 
 int8 fast_savestates = false;
 int8 reset_do_not_clear_buffers = false;
@@ -252,6 +253,13 @@ int state_load(unsigned char *state)
     bufferptr += n;
   }
 
+  /* Gear-to-Gear cable (absent from states saved with no cable attached) */
+  if (gg_link_load && !memcmp(&state[bufferptr], "GGL!", 4))
+  {
+    bufferptr += 4;
+    bufferptr += gg_link_load(&state[bufferptr]);
+  }
+
   return bufferptr;
 }
 
@@ -407,6 +415,15 @@ int state_save(unsigned char *state)
     memcpy(id,"SND!",4);
     save_param(id, 4);
     bufferptr += audio_context_save(&state[bufferptr]);
+  }
+
+  /* Gear-to-Gear cable */
+  if (gg_link_save)
+  {
+    char id[4];
+    memcpy(id,"GGL!",4);
+    save_param(id, 4);
+    bufferptr += gg_link_save(&state[bufferptr]);
   }
 
   /* return total size */

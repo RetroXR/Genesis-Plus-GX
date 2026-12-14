@@ -1106,6 +1106,9 @@ void system_frame_sms(int do_skip)
   /* reset frame cycle count */
   mcycles_vdp = 0;
 
+  /* frame start on the Gear-to-Gear cable */
+  if (gg_link_begin) gg_link_begin(lines_per_frame * MCYCLES_PER_LINE);
+
   /* reset VDP FIFO */
   fifo_cycles[0] = 0;
   fifo_cycles[1] = 0;
@@ -1273,7 +1276,7 @@ void system_frame_sms(int do_skip)
       /* interrupt should be triggered AFTER the next instruction.                      */
       if ((Z80.cycles % MCYCLES_PER_LINE) == 0)
       {
-        z80_run(Z80.cycles + 1);
+        gg_z80_run(Z80.cycles + 1);
       }
 
       /* Z80 interrupt */
@@ -1284,12 +1287,8 @@ void system_frame_sms(int do_skip)
   /* refresh inputs just before VINT */
   osd_input_update();
 
-  /* rendezvous with a Gear-to-Gear peer */
-
-  if (gg_link_line) gg_link_line(mcycles_vdp);
-
   /* run Z80 until end of line */
-  z80_run(MCYCLES_PER_LINE);
+  gg_z80_run(MCYCLES_PER_LINE);
 
   /* make sure VINT flag was not read (then cleared) by last instruction */
   if (v_counter == bitmap.viewport.h)
@@ -1343,12 +1342,8 @@ void system_frame_sms(int do_skip)
     /* update 6-Buttons & Lightguns */
     input_refresh();
 
-    /* rendezvous with a Gear-to-Gear peer */
-
-    if (gg_link_line) gg_link_line(mcycles_vdp);
-
     /* run Z80 until end of line */
-    z80_run(mcycles_vdp + MCYCLES_PER_LINE);
+    gg_z80_run(mcycles_vdp + MCYCLES_PER_LINE);
 
     /* update VDP cycle count */
     mcycles_vdp += MCYCLES_PER_LINE;
@@ -1428,12 +1423,8 @@ void system_frame_sms(int do_skip)
   /* update 6-Buttons & Lightguns */
   input_refresh();
 
-  /* rendezvous with a Gear-to-Gear peer */
-
-  if (gg_link_line) gg_link_line(mcycles_vdp);
-
   /* run Z80 until end of line */
-  z80_run(mcycles_vdp + MCYCLES_PER_LINE);
+  gg_z80_run(mcycles_vdp + MCYCLES_PER_LINE);
 
   /* update VDP cycle count */
   mcycles_vdp += MCYCLES_PER_LINE;
@@ -1485,7 +1476,7 @@ void system_frame_sms(int do_skip)
         /* interrupt should be triggered AFTER the next instruction.                      */
         if ((Z80.cycles % MCYCLES_PER_LINE) == 0)
         {
-          z80_run(Z80.cycles + 1);
+          gg_z80_run(Z80.cycles + 1);
         }
 
         /* assert Z80 interrupt */
@@ -1498,12 +1489,8 @@ void system_frame_sms(int do_skip)
       h_counter--;
     }
 
-    /* rendezvous with a Gear-to-Gear peer */
-
-    if (gg_link_line) gg_link_line(mcycles_vdp);
-
     /* run Z80 until end of line */
-    z80_run(mcycles_vdp + MCYCLES_PER_LINE);
+    gg_z80_run(mcycles_vdp + MCYCLES_PER_LINE);
 
     /* update VDP cycle count */
     mcycles_vdp += MCYCLES_PER_LINE;

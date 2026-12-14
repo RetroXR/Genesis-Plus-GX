@@ -617,10 +617,13 @@ unsigned int io_z80_read(unsigned int offset)
  *                                                                           *
  *****************************************************************************/
 
-void (*gg_link_line)(unsigned int cycles) = NULL;
+void (*gg_link_begin)(unsigned int span) = NULL;
+void (*gg_link_run)(unsigned int cycles) = NULL;
 void (*gg_link_frame)(unsigned int cycles) = NULL;
 void (*gg_link_write)(unsigned int offset, unsigned int data) = NULL;
 unsigned int (*gg_link_read)(unsigned int offset, unsigned int value) = NULL;
+int (*gg_link_save)(unsigned char *state) = NULL;
+int (*gg_link_load)(unsigned char *state) = NULL;
 
 static void io_gg_reg_write(unsigned int offset, unsigned int data);
 static unsigned int io_gg_reg_read(unsigned int offset);

@@ -1,0 +1,16 @@
+# Two Game Gears on the Gear-to-Gear cable (gg-ext), each running the program
+# make_uart_rom.py writes: each sends a counting byte through the EXT port's
+# UART whenever its send buffer is empty, and takes each byte the other sends
+# in its NMI. Binds `gpgx`, the core, and `uart`, that program. A byte lands a
+# byte time (10 bits at 4800 bps) after it is sent, and the sender's buffer
+# empties when the far end has read it, so the consoles' NMIs and sends
+# interleave at instructions inside lines.
+console 0 core=gpgx rom=uart
+console 1 core=gpgx rom=uart
+0 cable 0:0 1:0
+200 save mid
+200 checkpoint in_flight
+300 uncable 0:0
+360 cable 0:0 1:0
+420 reset 1
+540 end

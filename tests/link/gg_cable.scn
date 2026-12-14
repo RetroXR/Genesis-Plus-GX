@@ -1,0 +1,18 @@
+# Two Game Gears on the Gear-to-Gear cable (gg-ext). Binds `gpgx`, the core,
+# and `gg`, any Game Gear game. With a game that does not use the cable the
+# link is idle but for the pins each side announces when the cable goes in;
+# the proof is then of the frame-start and frame-end advances, the fixed span,
+# the link part of the state, a pulled and replugged cable and a reset.
+console 0 core=gpgx rom=gg
+console 1 core=gpgx rom=gg
+input 0 0 gg_cable_c0.inp
+input 1 0 gg_cable_c1.inp
+0 cable 0:0 1:0
+240 checkpoint title
+300 save mid
+300 checkpoint mid
+420 uncable 0:0
+480 cable 0:0 1:0
+540 reset 1
+600 checkpoint last
+660 end
