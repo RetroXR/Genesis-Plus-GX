@@ -3350,6 +3350,8 @@ bool retro_serialize(void *data, size_t size)
    if (size != STATE_SIZE)
       return FALSE;
 
+   /* the bytes past the state are zero, not what the buffer held */
+   memset(data, 0, size);
    state_save(data);
    if (fast_savestates) save_sound_buffer();
 

@@ -753,6 +753,91 @@ void blip_load_buffer_state(blip_t *buf, const blip_buffer_state_t *state)
 	buf->offset = (fixed_t)state->offset;
 }
 
+/* The buffer's whole state as bytes: what a frame left in it carries into the
+   next, so a state without it plays the frames after a load differently */
+static void put_le(unsigned char **p, unsigned long long v, int n)
+{
+	int i;
+	for (i = 0; i < n; i++)
+		*(*p)++ = (unsigned char)(v >> (8 * i));
+}
+
+static unsigned long long get_le(const unsigned char **p, int n)
+{
+	unsigned long long v = 0;
+	int i;
+	for (i = 0; i < n; i++)
+		v |= (unsigned long long)*(*p)++ << (8 * i);
+	return v;
+}
+
+int blip_context_save(const blip_t* m, unsigned char* out)
+{
+	unsigned char *p = out;
+	int count = (int)(m->offset >> time_bits) + buf_extra;
+	int c, i;
+	if (count > m->size + buf_extra)
+		count = m->size + buf_extra;
+	put_le(&p, (unsigned long long)m->offset, 8);
+#ifdef BLIP_MONO
+	put_le(&p, (unsigned)m->integrator, 4);
+	put_le(&p, 0, 4);
+#else
+	put_le(&p, (unsigned)m->integrator[0], 4);
+	put_le(&p, (unsigned)m->integrator[1], 4);
+#endif
+	put_le(&p, (unsigned)count, 4);
+	for (c = 0; c < 2; c++)
+	{
+#ifdef BLIP_MONO
+		const buf_t* buf = SAMPLES( m );
+		if (c) { for (i = 0; i < count; i++) put_le(&p, 0, 4); break; }
+#else
+		const buf_t* buf = m->buffer[c];
+#endif
+		for (i = 0; i < count; i++)
+			put_le(&p, (unsigned)buf[i], 4);
+	}
+	return (int)(p - out);
+}
+
+int blip_context_load(blip_t* m, const unsigned char* in)
+{
+	const unsigned char *p = in;
+	int count, keep, c, i;
+	fixed_t offset = (fixed_t)get_le(&p, 8);
+	int i0 = (int)(unsigned)get_le(&p, 4);
+	int i1 = (int)(unsigned)get_le(&p, 4);
+	count = (int)(unsigned)get_le(&p, 4);
+	keep = count;
+	if (keep > m->size + buf_extra)
+		keep = m->size + buf_extra;
+	blip_clear(m);
+	m->offset = offset;
+#ifdef BLIP_MONO
+	m->integrator = i0;
+	(void)i1;
+#else
+	m->integrator[0] = i0;
+	m->integrator[1] = i1;
+#endif
+	for (c = 0; c < 2; c++)
+	{
+#ifdef BLIP_MONO
+		buf_t* buf = c ? NULL : SAMPLES( m );
+#else
+		buf_t* buf = m->buffer[c];
+#endif
+		for (i = 0; i < count; i++)
+		{
+			int v = (int)(unsigned)get_le(&p, 4);
+			if (buf && i < keep)
+				buf[i] = v;
+		}
+	}
+	return (int)(p - in);
+}
+
 blip_buffer_state_t* blip_new_buffer_state()
 {
 	return (blip_buffer_state_t*)calloc(1, sizeof(blip_buffer_state_t));

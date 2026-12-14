@@ -80,6 +80,12 @@ int blip_mix_samples( blip_t* m1, blip_t** m2, int num, short out [], int count)
 /** Frees buffer. No effect if NULL is passed. */
 void blip_delete( blip_t* );
 
+/** Writes the buffer's whole state to bytes, and returns how many */
+int blip_context_save(const blip_t*, unsigned char* out);
+
+/** Reads what blip_context_save wrote, and returns how many bytes */
+int blip_context_load(blip_t*, const unsigned char* in);
+
 /** Saves buffer state (samples, accumulators, and offset) to a blip_buffer_state structure */
 void blip_save_buffer_state(const blip_t *buf, blip_buffer_state_t *state);
 

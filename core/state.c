@@ -241,6 +241,17 @@ int state_load(unsigned char *state)
     bufferptr += pico_adpcm_context_load(&state[bufferptr]);
   }
 
+  /* what the audio mixer carries from frame to frame (absent from older states) */
+  if (!memcmp(&state[bufferptr], "SND!", 4))
+  {
+    int n;
+    bufferptr += 4;
+    n = audio_context_load(&state[bufferptr]);
+    if (!n)
+      return 0;
+    bufferptr += n;
+  }
+
   return bufferptr;
 }
 
@@ -307,8 +318,14 @@ int state_save(unsigned char *state)
     save_param(&m68k.stopped, sizeof(m68k.stopped));
   }
 
-  /* Z80 */ 
-  save_param(&Z80, sizeof(Z80_Regs));
+  /* Z80, without the host pointers, which differ between processes */
+  {
+    Z80_Regs z80;
+    memcpy(&z80, &Z80, sizeof(Z80_Regs));
+    z80.daisy = NULL;
+    z80.irq_callback = NULL;
+    save_param(&z80, sizeof(Z80_Regs));
+  }
 
   /* External HW */
   if (system_hw == SYSTEM_MCD)
@@ -382,6 +399,14 @@ int state_save(unsigned char *state)
     memcpy(id,"PCO!",4);
     save_param(id, 4);
     bufferptr += pico_adpcm_context_save(&state[bufferptr]);
+  }
+
+  /* what the audio mixer carries from frame to frame */
+  {
+    char id[4];
+    memcpy(id,"SND!",4);
+    save_param(id, 4);
+    bufferptr += audio_context_save(&state[bufferptr]);
   }
 
   /* return total size */
