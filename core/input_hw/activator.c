@@ -65,19 +65,19 @@ INLINE unsigned char activator_read(int index)
       temp |= 0x04;
       break;
 
-    case 1: /* x x l1 l2 l3 l4 1 1 */
+    case 1: /* x x 2U 2L 1U 1L 1 1 */
       temp |= ((data << 2) & 0x3C);
       break;
 
-    case 2: /* x x l5 l6 l7 l8 0 0 */
+    case 2: /* x x 4U 4L 3U 3L 0 0 */
       temp |= ((data >> 2) & 0x3C);
       break;
 
-    case 3: /* x x h1 h2 h3 h4 1 1 */
+    case 3: /* x x 6U 6L 5U 5L 1 1 */
       temp |= ((data >> 6) & 0x3C);
       break;
 
-    case 4: /* x x h5 h6 h7 h8 0 0 */
+    case 4: /* x x 8U 8L 7U 7L 0 0 */
       temp |= ((data >> 10) & 0x3C);
       break;
   }
