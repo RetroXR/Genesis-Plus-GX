@@ -77,6 +77,17 @@ int audio_init(int samplerate, double framerate)
     return -1;
   }
 
+  /* Pico ADPCM */
+  if (system_hw == SYSTEM_PICO)
+  {
+    snd.blips[3] = blip_new(samplerate / 10);
+    if (!snd.blips[3])
+    {
+      audio_shutdown();
+      return -1;
+    }
+  }
+
   /* Mega CD sound hardware */
   if (system_hw == SYSTEM_MCD)
   {
@@ -149,8 +160,16 @@ void audio_set_rate(int samplerate, double framerate)
   /* Cartridge sound hardware enabled ? */
   if (snd.blips[3])
   {
-    /* initialize YX5200 audio */
-    yx5200_init(samplerate);
+    if (system_hw == SYSTEM_PICO)
+    {
+      /* Pico ADPCM */
+      blip_set_rates(snd.blips[3], mclk, samplerate);
+    }
+    else
+    {
+      /* initialize YX5200 audio */
+      yx5200_init(samplerate);
+    }
   }
 
   /* Reinitialize internal rates */
@@ -226,8 +245,16 @@ int audio_update(int16 *buffer)
   /* Cartridge sound hardware enabled ? */
   if (snd.blips[3])
   {
-    /* read YX5200 audio samples */
-    yx5200_update(size);
+    if (system_hw == SYSTEM_PICO)
+    {
+      /* end Pico ADPCM frame */
+      blip_end_frame(snd.blips[3], mcycles_vdp);
+    }
+    else
+    {
+      /* read YX5200 audio samples */
+      yx5200_update(size);
+    }
 
     /* add cartridge audio stream for audio mixing */
     mixed_blips++;
@@ -568,6 +595,12 @@ void system_frame_gen(int do_skip)
       ssp1601_run(SVP_cycles);
     }
 
+    /* run Pico ADPCM chip */
+    if (system_hw == SYSTEM_PICO)
+    {
+      pico_adpcm_line(mcycles_vdp);
+    }
+
     /* update VDP cycle count */
     mcycles_vdp += MCYCLES_PER_LINE;
   }
@@ -614,6 +647,12 @@ void system_frame_gen(int do_skip)
   if (svp)
   {
     ssp1601_run(SVP_cycles);
+  }
+
+  /* run Pico ADPCM chip */
+  if (system_hw == SYSTEM_PICO)
+  {
+    pico_adpcm_line(mcycles_vdp);
   }
 
   /* update VDP cycle count */
@@ -676,6 +715,12 @@ void system_frame_gen(int do_skip)
       ssp1601_run(SVP_cycles);
     }
 
+    /* run Pico ADPCM chip */
+    if (system_hw == SYSTEM_PICO)
+    {
+      pico_adpcm_line(mcycles_vdp);
+    }
+
     /* update VDP cycle count */
     mcycles_vdp += MCYCLES_PER_LINE;
   }
@@ -689,6 +734,10 @@ void system_frame_gen(int do_skip)
   }
 
   /* adjust timings for next frame */
+  if (system_hw == SYSTEM_PICO)
+  {
+    pico_adpcm_end_frame(mcycles_vdp);
+  }
   input_end_frame(mcycles_vdp);
   m68k.refresh_cycles -= mcycles_vdp;
   m68k.cycles -= mcycles_vdp;

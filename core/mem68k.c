@@ -1590,15 +1590,13 @@ unsigned int pico_read_byte(unsigned int address)
       return (1 << pico_current) - 1;
     }
 
-    case 0x10:  /* ADPCM data registers (TODO) */
+    case 0x10:  /* ADPCM FIFO: free bytes */
     case 0x11:
+    case 0x12:  /* ADPCM control */
+    case 0x13:
     {
-      return 0xff;
-    }
-
-    case 0x12:  /* ADPCM control registers (TODO) */
-    {
-      return 0x80;
+      unsigned int data = pico_adpcm_read(address & 0x12);
+      return (address & 1) ? (data & 0xff) : (data >> 8);
     }
 
     default:
@@ -1611,4 +1609,304 @@ unsigned int pico_read_byte(unsigned int address)
 unsigned int pico_read_word(unsigned int address)
 {
   return (pico_read_byte(address | 1) | (pico_read_byte(address) << 8));
+}
+
+void pico_write_byte(unsigned int address, unsigned int data)
+{
+  /* ADPCM registers are 16-bit */
+  if ((address & 0xFC) == 0x10)
+  {
+    pico_adpcm_write(address & 0x12, (address & 1) ? (data & 0xff) : ((data & 0xff) << 8));
+    return;
+  }
+  m68k_unused_8_w(address, data);
+}
+
+void pico_write_word(unsigned int address, unsigned int data)
+{
+  if ((address & 0xFC) == 0x10)
+  {
+    pico_adpcm_write(address & 0x12, data & 0xffff);
+    return;
+  }
+  m68k_unused_16_w(address, data);
+}
+
+
+/*--------------------------------------------------------------------------*/
+/* PICO ADPCM (uPD7759 in slave mode, fed through a FIFO)                   */
+/*--------------------------------------------------------------------------*/
+
+/* 1.28 MHz / 4 clock, 1 KB FIFO, level 3 interrupt when the FIFO runs low.
+   Step tables are from MAME's upd7759 driver (BSD-3-Clause).
+   The low-pass filter (control bits 6-7) is not emulated. */
+
+static const int pico_adpcm_step[16][16] =
+{
+  { 0,  0,  1,  2,  3,   5,   7,  10,  0,   0,  -1,  -2,  -3,   -5,   -7,  -10 },
+  { 0,  1,  2,  3,  4,   6,   8,  13,  0,  -1,  -2,  -3,  -4,   -6,   -8,  -13 },
+  { 0,  1,  2,  4,  5,   7,  10,  15,  0,  -1,  -2,  -4,  -5,   -7,  -10,  -15 },
+  { 0,  1,  3,  4,  6,   9,  13,  19,  0,  -1,  -3,  -4,  -6,   -9,  -13,  -19 },
+  { 0,  2,  3,  5,  8,  11,  15,  23,  0,  -2,  -3,  -5,  -8,  -11,  -15,  -23 },
+  { 0,  2,  4,  7, 10,  14,  19,  29,  0,  -2,  -4,  -7, -10,  -14,  -19,  -29 },
+  { 0,  3,  5,  8, 12,  16,  22,  33,  0,  -3,  -5,  -8, -12,  -16,  -22,  -33 },
+  { 1,  4,  7, 10, 15,  20,  29,  43, -1,  -4,  -7, -10, -15,  -20,  -29,  -43 },
+  { 1,  4,  8, 13, 18,  25,  35,  53, -1,  -4,  -8, -13, -18,  -25,  -35,  -53 },
+  { 1,  6, 10, 16, 22,  31,  43,  64, -1,  -6, -10, -16, -22,  -31,  -43,  -64 },
+  { 2,  7, 12, 19, 27,  37,  51,  76, -2,  -7, -12, -19, -27,  -37,  -51,  -76 },
+  { 2,  9, 16, 24, 34,  46,  64,  96, -2,  -9, -16, -24, -34,  -46,  -64,  -96 },
+  { 3, 11, 19, 29, 41,  57,  79, 117, -3, -11, -19, -29, -41,  -57,  -79, -117 },
+  { 4, 13, 24, 36, 50,  69,  96, 143, -4, -13, -24, -36, -50,  -69,  -96, -143 },
+  { 4, 16, 29, 44, 62,  85, 118, 175, -4, -16, -29, -44, -62,  -85, -118, -175 },
+  { 6, 20, 36, 54, 76, 104, 144, 214, -6, -20, -36, -54, -76, -104, -144, -214 },
+};
+
+static const int pico_adpcm_state_step[16] = { -1, -1, 0, 0, 1, 2, 2, 3, -1, -1, 0, 0, 1, 2, 2, 3 };
+
+#define PICO_ADPCM_CLOCK      320000
+#define PICO_ADPCM_FIFO_SIZE  0x400
+#define PICO_ADPCM_IRQ_LOW    16
+/* mixing level, in percent */
+#define PICO_ADPCM_VOLUME     50
+
+enum { ADPCM_RESET, ADPCM_START, ADPCM_HEADER, ADPCM_COUNT };
+
+static struct
+{
+  uint8 fifo[PICO_ADPCM_FIFO_SIZE];
+  int bytes;          /* bytes in the FIFO */
+  uint16 ctrl;        /* control register, as last written */
+  int state;          /* stream state */
+  int silence;        /* silence blocks still to play */
+  int nibbles;        /* nibbles still to play */
+  int rate;           /* clocks per nibble */
+  int low;            /* next nibble is the low one */
+  uint8 cache;        /* byte being played */
+  int sample;         /* decoder output */
+  int step;           /* decoder step state (0-15) */
+  int out;            /* last output level */
+  int64_t pos;        /* position in the frame, in master clocks x PICO_ADPCM_CLOCK */
+} pico_adpcm;
+
+uint8 pico_irq;
+
+static void pico_adpcm_render(int64_t end);
+
+static void pico_adpcm_take(int n)
+{
+  pico_adpcm.bytes -= n;
+  memmove(pico_adpcm.fifo, pico_adpcm.fifo + n, pico_adpcm.bytes);
+}
+
+void pico_adpcm_reset(void)
+{
+  memset(&pico_adpcm, 0, sizeof(pico_adpcm));
+  pico_adpcm.state = ADPCM_START;
+  pico_irq = 0;
+}
+
+/* Update output level at `at` (master clocks x PICO_ADPCM_CLOCK) */
+static void pico_adpcm_output(int64_t at)
+{
+  int level = (8 - (pico_adpcm.ctrl & 7)) * 4 * pico_adpcm.sample;
+  if (level > 16383) level = 16383;
+  else if (level < -16384) level = -16384;
+  level = level * PICO_ADPCM_VOLUME / 100;
+  if (level != pico_adpcm.out && snd.blips[3])
+  {
+    blip_add_delta(snd.blips[3], (unsigned int)(at / PICO_ADPCM_CLOCK), level - pico_adpcm.out, level - pico_adpcm.out);
+    pico_adpcm.out = level;
+  }
+}
+
+void pico_adpcm_end_frame(unsigned int cycles)
+{
+  pico_adpcm_render((int64_t)cycles * PICO_ADPCM_CLOCK);
+  pico_adpcm.pos -= (int64_t)cycles * PICO_ADPCM_CLOCK;
+  if (pico_adpcm.pos < 0)
+    pico_adpcm.pos = 0;
+}
+
+int pico_adpcm_context_save(uint8 *state)
+{
+  int bufferptr = 0;
+  save_param(&pico_adpcm, sizeof(pico_adpcm));
+  save_param(&pico_irq, sizeof(pico_irq));
+  return bufferptr;
+}
+
+int pico_adpcm_context_load(uint8 *state)
+{
+  int bufferptr = 0;
+  load_param(&pico_adpcm, sizeof(pico_adpcm));
+  load_param(&pico_irq, sizeof(pico_irq));
+
+  /* keep values from invalid states in range */
+  if ((pico_adpcm.bytes < 0) || (pico_adpcm.bytes > PICO_ADPCM_FIFO_SIZE)) pico_adpcm.bytes = 0;
+  if ((pico_adpcm.rate < 1) || (pico_adpcm.rate > 64)) pico_adpcm.rate = 1;
+  if (pico_adpcm.pos < 0) pico_adpcm.pos = 0;
+  pico_adpcm.step &= 15;
+  if (pico_irq) pico_irq = 3;
+  return bufferptr;
+}
+
+unsigned int pico_adpcm_read(unsigned int reg)
+{
+  if (reg == 0x10)
+  {
+    return (pico_adpcm.bytes > 0x3f) ? 0 : (0x3f - pico_adpcm.bytes);
+  }
+
+  /* bit 15: idle */
+  return ((pico_adpcm.bytes || pico_adpcm.state > ADPCM_START) ? 0 : 0x8000) | (pico_adpcm.ctrl & 0x7fff);
+}
+
+void pico_adpcm_write(unsigned int reg, unsigned int data)
+{
+  if (reg == 0x10)
+  {
+    if (pico_adpcm.bytes <= PICO_ADPCM_FIFO_SIZE - 2)
+    {
+      pico_adpcm.fifo[pico_adpcm.bytes++] = data >> 8;
+      pico_adpcm.fifo[pico_adpcm.bytes++] = data & 0xff;
+    }
+    return;
+  }
+
+  pico_adpcm.ctrl = data;
+  if (!(data & 0x4000))
+  {
+    pico_irq = 0;
+  }
+
+  /* bit 15: reset chip and FIFO */
+  if (data & 0x8000)
+  {
+    pico_adpcm_render((int64_t)m68k.cycles * PICO_ADPCM_CLOCK);
+    pico_adpcm.bytes = 0;
+    pico_adpcm.state = ADPCM_START;
+    pico_adpcm.silence = pico_adpcm.nibbles = 0;
+    pico_adpcm.sample = pico_adpcm.step = 0;
+    pico_adpcm_output((int64_t)m68k.cycles * PICO_ADPCM_CLOCK);
+  }
+}
+
+/* Run up to `end` (master clocks x PICO_ADPCM_CLOCK), then raise the interrupt if the FIFO ran low */
+static void pico_adpcm_render(int64_t end)
+{
+  int64_t tick = system_clock;
+  int took = 0;
+
+  while (pico_adpcm.pos < end)
+  {
+    if (pico_adpcm.silence > 0)
+    {
+      pico_adpcm.silence--;
+      pico_adpcm.sample = 0;
+      pico_adpcm_output(pico_adpcm.pos);
+      pico_adpcm.pos += 256 * tick;
+    }
+    else if (pico_adpcm.nibbles > 0)
+    {
+      int nibble;
+      if (!pico_adpcm.low)
+      {
+        if (!pico_adpcm.bytes)
+          break;
+        pico_adpcm.cache = pico_adpcm.fifo[0];
+        pico_adpcm_take(1);
+        took = 1;
+        nibble = pico_adpcm.cache >> 4;
+      }
+      else
+      {
+        nibble = pico_adpcm.cache & 0x0f;
+      }
+      pico_adpcm.low = !pico_adpcm.low;
+      pico_adpcm.nibbles--;
+      pico_adpcm.sample += pico_adpcm_step[pico_adpcm.step][nibble];
+      pico_adpcm.step += pico_adpcm_state_step[nibble];
+      if (pico_adpcm.step < 0) pico_adpcm.step = 0;
+      else if (pico_adpcm.step > 15) pico_adpcm.step = 15;
+      pico_adpcm_output(pico_adpcm.pos);
+      pico_adpcm.pos += pico_adpcm.rate * tick;
+    }
+    else if (!pico_adpcm.bytes)
+    {
+      break;
+    }
+    else if (pico_adpcm.state <= ADPCM_START)
+    {
+      /* skip zero bytes before the first header */
+      if (pico_adpcm.fifo[0])
+        pico_adpcm.state = ADPCM_HEADER;
+      else
+      {
+        pico_adpcm_take(1);
+        took = 1;
+      }
+    }
+    else if (pico_adpcm.state == ADPCM_COUNT)
+    {
+      pico_adpcm.nibbles = pico_adpcm.fifo[0] + 1;
+      pico_adpcm_take(1);
+      took = 1;
+      pico_adpcm.state = ADPCM_HEADER;
+    }
+    else
+    {
+      int header = pico_adpcm.fifo[0];
+      pico_adpcm_take(1);
+      took = 1;
+      pico_adpcm.low = 0;
+      if (header == 0)
+      {
+        /* end of stream (skip the padding byte) */
+        if (pico_adpcm.bytes == 1)
+          pico_adpcm_take(1);
+        pico_adpcm.state = ADPCM_START;
+      }
+      else switch (header >> 6)
+      {
+        case 0: pico_adpcm.silence = (header & 0x3f) + 1; break;
+        case 1: pico_adpcm.rate = (header & 0x3f) + 1; pico_adpcm.nibbles = 256; break;
+        case 2: pico_adpcm.rate = (header & 0x3f) + 1; pico_adpcm.state = ADPCM_COUNT; break;
+        default: break;
+      }
+    }
+  }
+
+  /* FIFO is empty */
+  if (pico_adpcm.pos < end)
+    pico_adpcm.pos = end;
+
+  if (took && pico_adpcm.bytes < PICO_ADPCM_IRQ_LOW && (pico_adpcm.ctrl & 0x4000) && !pico_irq)
+  {
+    pico_irq = 3;
+    m68k_update_irq(3);
+  }
+}
+
+/* Every 8 lines, as in PicoDrive */
+void pico_adpcm_line(unsigned int start)
+{
+  if ((v_counter & 7) == 7 && (pico_adpcm.bytes || pico_adpcm.state > ADPCM_START))
+  {
+    pico_adpcm_render((int64_t)(start + MCYCLES_PER_LINE) * PICO_ADPCM_CLOCK);
+  }
+}
+
+/* VDP interrupt acknowledged: raise the ADPCM interrupt again if the FIFO is low */
+void pico_irq_vdp_ack(void)
+{
+  if (pico_adpcm.bytes < PICO_ADPCM_IRQ_LOW && (pico_adpcm.ctrl & 0x4000))
+  {
+    pico_irq = 3;
+  }
+}
+
+/* ADPCM interrupt acknowledged */
+void pico_irq_ack(void)
+{
+  pico_irq = 0;
 }

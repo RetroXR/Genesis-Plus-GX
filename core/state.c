@@ -192,6 +192,13 @@ int state_load(unsigned char *state)
     sms_cart_switch(~io_reg[0x0E]);
   }
 
+  /* Pico ADPCM */
+  if ((system_hw == SYSTEM_PICO) && !memcmp(&state[bufferptr], "PCO!", 4))
+  {
+    bufferptr += 4;
+    bufferptr += pico_adpcm_context_load(&state[bufferptr]);
+  }
+
   return bufferptr;
 }
 
@@ -281,6 +288,15 @@ int state_save(unsigned char *state)
   {
     /* MS cartridge hardware */
     bufferptr += sms_cart_context_save(&state[bufferptr]);
+  }
+
+  /* Pico ADPCM */
+  if (system_hw == SYSTEM_PICO)
+  {
+    char id[4];
+    memcpy(id,"PCO!",4);
+    save_param(id, 4);
+    bufferptr += pico_adpcm_context_save(&state[bufferptr]);
   }
 
   /* return total size */

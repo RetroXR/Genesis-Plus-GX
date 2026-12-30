@@ -119,8 +119,8 @@ void gen_init(void)
       /* additional registers mapped to $800000-$80FFFF */
       m68k.memory_map[0x80].read8   = pico_read_byte;
       m68k.memory_map[0x80].read16  = pico_read_word;
-      m68k.memory_map[0x80].write8  = m68k_unused_8_w;
-      m68k.memory_map[0x80].write16 = m68k_unused_16_w;
+      m68k.memory_map[0x80].write8  = pico_write_byte;
+      m68k.memory_map[0x80].write16 = pico_write_word;
 
       /* there is no I/O area (Notaz) */
       m68k.memory_map[0xa1].read8   = m68k_read_bus_8;
@@ -235,6 +235,9 @@ void gen_init(void)
 
 void gen_reset(int hard_reset)
 {
+  /* reset Pico ADPCM (also clears its interrupt for other systems) */
+  pico_adpcm_reset();
+
   /* System Reset */
   if (hard_reset)
   {
